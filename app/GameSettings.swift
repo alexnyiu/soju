@@ -10,6 +10,8 @@ struct GameSettings: Decodable {
         let why: String?
     }
     let renderer: Renderer?
+    let pointer: Bool?
+    let pointerProblem: String?
 }
 
 extension SojuModel {
@@ -140,7 +142,7 @@ struct GameSettingsSection: View {
                         Text("Graphics").font(.system(size: 13))
                         Picker("Graphics", selection: Binding(
                             get: { renderer.value ?? "dxmt" },
-                            set: { choose($0) })) {
+                            set: { save("renderer", $0) })) {
                             Text("Standard").tag("dxmt")
                             Text("DXVK").tag("dxvk")
                         }.pickerStyle(.segmented).labelsHidden().frame(width: 190).disabled(saving)
@@ -156,6 +158,16 @@ struct GameSettingsSection: View {
                         .font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
+            if let enabled = settings?.pointer {
+                Toggle("Fix missing mouse clicks in Unity 6", isOn: Binding(
+                    get: { enabled },
+                    set: { save("pointer", $0 ? "on" : "off") }))
+                    .toggleStyle(.checkbox).font(.system(size: 13)).disabled(saving)
+                Text("Close the game before changing this setting. Turn it off to remove the fix.")
+                    .font(.system(size: 12)).foregroundStyle(.secondary)
+            } else if let reason = settings?.pointerProblem {
+                Text(reason).font(.system(size: 12)).foregroundStyle(.secondary)
+            }
             if let problem {
                 Label(problem, systemImage: "exclamationmark.triangle").font(.system(size: 12)).foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
@@ -169,11 +181,11 @@ struct GameSettingsSection: View {
         }
     }
 
-    private func choose(_ value: String) {
-        guard !saving, value != settings?.renderer?.value else { return }
+    private func save(_ setting: String, _ value: String) {
+        guard !saving, setting != "renderer" || value != settings?.renderer?.value else { return }
         saving = true; problem = nil
         Task {
-            switch await model.gameSettings(["renderer", game.id, value]) {
+            switch await model.gameSettings([setting, game.id, value]) {
             case .success(let next): settings = next
             case .failure(let failure): problem = failure.message
             }

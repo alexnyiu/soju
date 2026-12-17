@@ -24,7 +24,7 @@ def load(base):
     return module
 
 
-class GameSettingsTests(unittest.TestCase):
+class SettingsFixture(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="soju settings ' ")
         self.addCleanup(self.temp.cleanup)
@@ -32,6 +32,8 @@ class GameSettingsTests(unittest.TestCase):
         self.base = Path(self.temp.name)
         self.g = load(self.base)
 
+
+class GameSettingsTests(SettingsFixture):
     def test_only_steam_games_have_a_renderer(self):
         self.assertIsNone(self.g.show("battlenet:osi")["renderer"])
         self.assertIsNone(self.g.show("steam:../../x")["renderer"])
@@ -57,6 +59,62 @@ class GameSettingsTests(unittest.TestCase):
                       (ROOT / "scripts/desktop-action.sh").read_text())
         self.assertIn('"$ROOT/app/GameSettings.swift"', (ROOT / "scripts/build-app.sh").read_text())
         self.assertIn("GameSettingsSection(game: game", (ROOT / "app/Library.swift").read_text())
+
+
+
+class UnityPointerTests(SettingsFixture):
+    def setUp(self):
+        super().setUp()
+        from unittest.mock import patch
+        self.apps = self.g.PREFIX / "drive_c/Program Files (x86)/Steam/steamapps"
+        folder = self.apps / "common/Example Game"
+        folder.mkdir(parents=True)
+        (self.g.PREFIX / ".soju-steam-games").touch()
+        (self.apps / "appmanifest_42.acf").write_text('"appid" "42"\n"installdir" "Example Game"')
+        self.exe = folder / "Example.exe"
+        self.exe.write_bytes(b"MZ" + bytes(58) + b"\x40\0\0\0PE\0\0\x64\x86")
+        (folder / "UnityPlayer.dll").touch()
+        self.data = folder / "Example_Data/globalgamemanagers"
+        self.data.parent.mkdir()
+        self.data.write_bytes(bytes(48) + b"6000.3.1f1")
+        self.dll = folder / "version.dll"
+        reg = patch.object(self.g.pointer, "registry", return_value=None)
+        self.registry = reg.start()
+        self.addCleanup(reg.stop)
+
+    def test_pointer_round_trip(self):
+        self.assertFalse(self.g.show("steam:42")["pointer"])
+        self.assertTrue(self.g.set_pointer("steam:42", "on")["pointer"])
+        self.assertEqual(self.dll.read_bytes(), self.g.pointer.SHIM.read_bytes())
+        self.registry.return_value = True
+        self.assertFalse(self.g.set_pointer("steam:42", "off")["pointer"])
+        self.assertFalse(self.dll.exists())
+        self.assertEqual(self.registry.call_args.args[2], "delete")
+
+    def test_unrelated_players(self):
+        self.data.write_bytes(bytes(48) + b"2022.3")
+        self.assertNotIn("pointer", self.g.show("steam:42"))
+        with self.assertRaises(ValueError):
+            self.g.set_pointer("steam:42", "on")
+        self.registry.assert_not_called()
+
+    def test_existing_files_and_overrides(self):
+        self.registry.return_value = False
+        with self.assertRaises(ValueError):
+            self.g.set_pointer("steam:42", "on")
+        self.assertFalse(self.dll.exists())
+        self.dll.write_bytes(b"original")
+        for mode in ("on", "off"):
+            with self.assertRaises(ValueError):
+                self.g.set_pointer("steam:42", mode)
+        self.assertEqual(self.dll.read_bytes(), b"original")
+
+    def test_registry_failure_rolls_back(self):
+        self.registry.side_effect = [None, ValueError("failed")]
+        with self.assertRaises(ValueError):
+            self.g.set_pointer("steam:42", "on")
+        self.assertFalse(self.dll.exists())
+        self.assertFalse(self.g.pointer.installed(self.exe))
 
 
 class HelpEntryPointTests(unittest.TestCase):

@@ -3,9 +3,9 @@
 
     game-settings.py show <game id>                 JSON: what can be set and its value
     game-settings.py renderer <game id> dxmt|dxvk   Steam games: graphics translation
+    game-settings.py pointer <game id> on|off      Unity 6 mouse compatibility
 
-Only Steam games in the default (Wine 11) Steam bottle have a setting today: the
-Direct3D 11 translation, DXMT (default) or DXVK. The work is done by
+In the standard Steam bottle, players can choose DXMT (default) or DXVK via
 steam-renderer.py, which keeps the original files. A choice made here is recorded
 in <bottle>/.soju-auto-profiles.json, so steam-profiles.py does not switch it back.
 """
@@ -18,6 +18,10 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
+pointer_spec = importlib.util.spec_from_file_location("unity6_pointer", ROOT / "scripts/unity6_pointer.py")
+pointer = importlib.util.module_from_spec(pointer_spec)
+pointer_spec.loader.exec_module(pointer)
+
 BASE = Path(os.environ.get("SOJU_BASE", str(Path.home() / ".battlenet-macos"))).expanduser()
 PREFIX = BASE / "steam-bottle"
 spec = importlib.util.spec_from_file_location("steam_profiles", ROOT / "scripts/steam-profiles.py")
@@ -59,6 +63,11 @@ def show(game):
     if exe is None:
         result["renderer"] = {"available": False, "reason": "no-64-bit-exe"}
         return result
+    if pointer.eligible(PREFIX, exe):
+        try:
+            result["pointer"] = pointer.installed(exe)
+        except (OSError, ValueError) as error:
+            result["pointerProblem"] = str(error)
     status = renderer_tool("status", exe)
     if status.returncode != 0:
         result["renderer"] = {"available": False, "reason": (status.stderr or status.stdout).strip()[-200:]}
@@ -91,13 +100,26 @@ def set_renderer(game, mode):
     return show(game)
 
 
+def set_pointer(game, mode):
+    match = re.fullmatch(r"steam:(\d{1,10})", game)
+    if not match or mode not in ("on", "off") or gptk_mode() or not (PREFIX / ".soju-steam-games").is_file():
+        raise ValueError("Select a game in the standard Steam library.")
+    exe = steam_exe(match[1])
+    if not pointer.eligible(PREFIX, exe):
+        raise ValueError("This game requires a 64-bit Unity 6 player.")
+    pointer.set_enabled(PREFIX, exe, mode == "on")
+    return show(game)
+
+
 def main():
     if len(sys.argv) == 3 and sys.argv[1] == "show":
         print(json.dumps(show(sys.argv[2])))
+    elif len(sys.argv) == 4 and sys.argv[1] == "pointer":
+        print(json.dumps(set_pointer(sys.argv[2], sys.argv[3])))
     elif len(sys.argv) == 4 and sys.argv[1] == "renderer":
         print(json.dumps(set_renderer(sys.argv[2], sys.argv[3])))
     else:
-        raise ValueError("usage: game-settings.py show <game id> | renderer <game id> dxmt|dxvk")
+        raise ValueError("usage: game-settings.py show <game id> | renderer <game id> dxmt|dxvk | pointer <game id> on|off")
 
 
 if __name__ == "__main__":
